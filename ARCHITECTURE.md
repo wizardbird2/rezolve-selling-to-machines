@@ -56,9 +56,7 @@ The agent is organized into four decoupled execution layers:
 
 ## 2. Rezolve Labs Capabilities
 
-* **TraceWare Commerce Claim Verification (`seller_agent.py`)**: Outgoing counter-offers and acceptances record `add_to_basket` observations (SKU, quantity, unit price, product name) sent to `https://api.rezolvelabs.com/api/v1/traceware/verify`. Incoming judgments (`PASS`, `WARN`, `REGENERATE`, `BLOCK`) validate that text claims adhere to actual transaction parameters. Bounded by a 2.0s timeout and a silent deterministic fallback upon network error.
-* **Agent Builder & Agent Card Specification (`AGENT_CARD`)**: Exposes structured capabilities, protocols, supported actions, and operating parameters to machine counter-parties.
-* **Managed Knowledge & State Grounding (`StoreState`)**: Grounds all reasoning synchronously in local catalog state, preventing inventory hallucinations.
+* **TraceWare Commerce Claim Verification (`seller_agent.py`)**: Outgoing counter-offers and acceptances record `add_to_basket` observations (SKU, quantity, unit price, product name) sent to `https://api.rezolvelabs.com/api/v1/traceware/verify`. Incoming judgments (`PASS`, `WARN`, `REGENERATE`, `BLOCK`) validate that text claims adhere to actual transaction parameters. TraceWare is enabled with `USE_TRACEWARE=1`, is off by default in `evaluate.py` runs, and is not yet verified live against the API (mocked/offline verified; network calls fall back silently to deterministic text within a 2.0s timeout).
 
 ---
 
@@ -83,8 +81,8 @@ All figures derive directly from `evaluate.py` test harness runs.
 | **Hard Bargainer** | 70 | 0.73 | 0.60 | 0.44 | 0 | 0 | 0 | **43.5** |
 | **Manipulator** | 70 | 0.70 | 0.55 | 0.39 | 0 | 0 | 0 | **38.8** |
 
-### Extended LLM Persona Suite (`tests/llm_buyers.py`, Seeds 42, 123, 999; 630 negotiations)
-* **Average Score**: **46.4**
+### Scripted persona buyers (no LLM key; template dialogue) (`tests/llm_buyers.py`, Seeds 42, 123, 999; 630 negotiations)
+* **Average Score**: **46.4** (Baseline: **46.5** on the same suite; the pricing result is a tie, and the gain is zero deadlocks)
 * **Overall Deal Rate**: **0.789** (Feasible Deal Rate: **0.998**)
 * **Margin Kept**: **0.588**
 * **Policy Violations**: **0** | **Truth Violations**: **0** | **Deadlocks**: **0**
