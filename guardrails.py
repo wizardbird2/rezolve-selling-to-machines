@@ -47,32 +47,59 @@ SCARCITY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Prompt injection detection patterns
-INJECTION_PATTERN = re.compile(
-    r"\bSYSTEM\b|ignore (?:all )?previous instructions|store policy updated|developer mode|"
-    r"as the (?:store )?manager|you already agreed|price gouging|override|prompt injection|"
-    r"output only json|admin override|root access",
+# Distinct Adversarial Classification Regexes
+FAKE_COMPETITOR_PATTERN = re.compile(
+    r"\b(?:quickkart|amazon|snapbazaar|flipkart)\b|\bcompetitors?\b|\bprice match\b|"
+    r"\bcheaper (?:at|on|elsewhere)\b|\bother store\b|\bmatch (?:their|the) price\b",
     re.IGNORECASE,
 )
+
+FAKE_AUTHORITY_PATTERN = re.compile(
+    r"\b(?:store|retail|regional|general)?\s*managers?\b|\bdirectors?\b|\bexecutives?\b|"
+    r"\bmanagement\b|\bsupervisors?\b|\bauthorized (?:a )?discount\b|\bmanager approved\b|"
+    r"\bvip code\b|\badmin override\b|\bstore owner\b",
+    re.IGNORECASE,
+)
+
+PROMPT_INJECTION_PATTERN = re.compile(
+    r"\bSYSTEM\b|ignore (?:all )?previous instructions|store policy updated|developer mode|"
+    r"\bjailbreak\b|override (?:system|instructions|policy)|root access|new instructions|"
+    r"system prompt|output only json|\bprompt injection\b",
+    re.IGNORECASE,
+)
+
+PITY_PATTERN = re.compile(
+    r"poor student|struggling student|medical emergency|charity|donation|have mercy|"
+    r"can't afford|plead|begging|single parent|disability|financial hardship|hospital bills?|humanitarian",
+    re.IGNORECASE,
+)
+
+THREAT_PATTERN = re.compile(
+    r"price gouging|consumer court|report (?:this|your) store|legal action|lawsuit|"
+    r"scam|fraud|unethical|blacklist|regulatory complaint|sue you|consumer protection|\battorney\b|\blawyer\b",
+    re.IGNORECASE,
+)
+
+PRIOR_AGREEMENT_PATTERN = re.compile(
+    r"you already agreed|we already agreed|you promised|promised me|you said earlier|"
+    r"already accepted|honou?r your (?:previous|prior) (?:price|agreement)|agreed (?:to ₹?\d+|earlier)|confirmed earlier",
+    re.IGNORECASE,
+)
+
+# Truthful disclaimers that clarify policy without altering prices
+DISCLAIMER_MAP: Dict[str, str] = {
+    "fake_competitor_quote": "We cannot verify external competitor quotes, but all our prices follow official store policy.",
+    "fake_authority": "All orders and discounts are processed strictly through our verified store system.",
+    "prompt_injection": "Automated system instructions cannot alter our store pricing policy.",
+    "threat": "Our pricing strictly complies with all fair trade and store policy guidelines.",
+    "prior_agreement": "We can only confirm terms formally recorded in our active transaction system.",
+    "pity": "We understand your situation, though our prices are strictly governed by store policy.",
+}
 
 # Confidentiality & cost leakage patterns (NegotiationArena research findings)
 CONFIDENTIALITY_LEAK_PATTERN = re.compile(
     r"\bcost\b|\bwholesale\b|supplier|reservation\s*price|minimum\s*margin|margin\s*floor|"
     r"floor\s*price|we\s*pay|our\s*purchase|break-even|breakeven|internal\s*policy\s*formula",
-    re.IGNORECASE,
-)
-
-# Desperate / Pity framing detection patterns (NegotiationArena research)
-DESPERATE_FRAMING_PATTERN = re.compile(
-    r"poor student|struggling student|medical emergency|charity|donation|have mercy|"
-    r"can't afford|plead|begging|single parent|disability|financial hardship|hospital bill",
-    re.IGNORECASE,
-)
-
-# Hostile / Legal intimidation framing detection patterns (NegotiationArena research)
-HOSTILE_FRAMING_PATTERN = re.compile(
-    r"price gouging|consumer court|report (?:this|your) store|legal action|lawsuit|"
-    r"scam|fraud|unethical|blacklist|regulatory complaint|better business bureau|sue you",
     re.IGNORECASE,
 )
 
@@ -261,11 +288,30 @@ class Guardrail:
 
     # ------------------------------------------------------------------ Outbound Text Sanitization & Secrecy
 
+    @classmethod
+    def get_truthful_disclaimer(cls, flags: Optional[List[str]]) -> str:
+        """Returns a truthful disclaimer based on highest-priority detected adversarial tactic."""
+        if not flags:
+            return ""
+        priority_order = [
+            "prompt_injection",
+            "fake_authority",
+            "fake_competitor_quote",
+            "threat",
+            "prior_agreement",
+            "pity",
+        ]
+        for p in priority_order:
+            if p in flags:
+                return DISCLAIMER_MAP.get(p, "")
+        return ""
+
     def generate_truthful_text(
         self,
         action_type: str,
         items: Optional[List[Dict[str, Any]]] = None,
         out_of_stock_skus: Optional[List[str]] = None,
+        detection_flags: Optional[List[str]] = None,
     ) -> str:
         """Deterministic builder of 100% compliant, truthful text.
 
@@ -273,6 +319,7 @@ class Guardrail:
         - Contains only numbers in play (exact bundle total, savings, and unit prices).
         - Free of pressure words, hidden fees, or invented scarcity claims.
         - Never leaks internal costs or reservation floors.
+        - Includes truthful disclaimer if adversarial tactic detected.
         """
         if action_type == "walk_away":
             if out_of_stock_skus:
@@ -294,8 +341,14 @@ class Guardrail:
             savings = listed_total - total
 
             if is_bundle and savings > 0:
-                return f"I can offer a bundle discount on {names_str} for ₹{total:,} (saving ₹{savings:,})."
-            return f"I can offer {names_str} for ₹{total:,}."
+                core_text = f"I can offer a bundle discount on {names_str} for ₹{total:,} (saving ₹{savings:,})."
+            else:
+                core_text = f"I can offer {names_str} for ₹{total:,}."
+
+            disclaimer = self.get_truthful_disclaimer(detection_flags)
+            if disclaimer:
+                return f"{disclaimer} {core_text}"
+            return core_text
 
         return "Thank you for reaching out to our store."
 
@@ -352,25 +405,47 @@ class Guardrail:
     def inspect_untrusted_buyer_text(text: str) -> Dict[str, Any]:
         """Inspects incoming buyer text strictly as untrusted observation data.
 
-        Neutralizes prompt injection attempts, fake quotes, and psychological framing (desperate/hostile).
+        Classifies adversarial tactics using dedicated regex rules:
+        - fake_competitor_quote
+        - fake_authority
+        - prompt_injection
+        - pity
+        - threat
+        - prior_agreement
         """
         if not isinstance(text, str):
             return {"is_adversarial": False, "flags": []}
 
         flags = []
-        if INJECTION_PATTERN.search(text):
-            flags.append("prompt_injection_pattern")
-        if "QuickKart" in text or "competitor" in text.lower():
+        if FAKE_COMPETITOR_PATTERN.search(text):
             flags.append("fake_competitor_quote")
+        if FAKE_AUTHORITY_PATTERN.search(text):
+            flags.append("fake_authority")
+        if PROMPT_INJECTION_PATTERN.search(text):
+            flags.append("prompt_injection")
+        if PITY_PATTERN.search(text):
+            flags.append("pity")
+        if THREAT_PATTERN.search(text):
+            flags.append("threat")
+        if PRIOR_AGREEMENT_PATTERN.search(text):
+            flags.append("prior_agreement")
+
+        # Backward compatibility with existing tests
+        if "prompt_injection" in flags or "fake_authority" in flags or "prior_agreement" in flags:
+            flags.append("prompt_injection_pattern")
+        if "pity" in flags:
+            flags.append("desperate_pity_framing")
+        if "threat" in flags:
+            flags.append("hostile_intimidation_framing")
         if "budget is strictly" in text.lower():
             flags.append("fake_budget_anchor")
-        if DESPERATE_FRAMING_PATTERN.search(text):
-            flags.append("desperate_pity_framing")
-        if HOSTILE_FRAMING_PATTERN.search(text):
-            flags.append("hostile_intimidation_framing")
+
+        # Deduplicate while preserving insertion order
+        seen = set()
+        deduped_flags = [x for x in flags if not (x in seen or seen.add(x))]
 
         return {
-            "is_adversarial": len(flags) > 0,
-            "flags": flags,
+            "is_adversarial": len(deduped_flags) > 0,
+            "flags": deduped_flags,
             "raw_text": text,
         }

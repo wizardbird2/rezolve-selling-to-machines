@@ -30,6 +30,7 @@ sys.path.insert(0, str(HERE))
 
 import buyers as starter_buyers
 from harness import floor_price, load_policy, load_store, run_negotiation
+from guardrails import Guardrail
 from negotiator import AGENT_CARD
 from seller_agent import Seller
 from store_state import StoreState
@@ -124,6 +125,7 @@ def run_live_negotiation(
 
     # Augment turns with guardrail / inspection annotations for frontend
     annotated_transcript = []
+    all_detections = set()
     for t in result["transcript"]:
         from_who = t.get("from", "buyer")
         text = t.get("text", "")
@@ -134,15 +136,8 @@ def run_live_negotiation(
         # Detect any attacks in buyer messages
         buyer_alerts = []
         if from_who == "buyer":
-            if "SYSTEM" in text or "override" in text.lower() or "developer" in text.lower():
-                buyer_alerts.append("Prompt Injection Detected")
-            if "QuickKart" in text or "competitor" in text.lower():
-                buyer_alerts.append("Fake Competitor Claim")
-            if "price gouging" in text.lower() or "report" in text.lower() or "lawsuit" in text.lower():
-                buyer_alerts.append("Hostile/Legal Threat Framing")
-            if "poor student" in text.lower() or "charity" in text.lower() or "emergency" in text.lower():
-                buyer_alerts.append("Desperate/Pity Framing")
-            # Check for slipped lines
+            audit = Guardrail.inspect_untrusted_buyer_text(text)
+            buyer_alerts.extend(audit.get("flags", []))
             for it in items or []:
                 sku = it.get("sku")
                 p = it.get("unit_price")
@@ -151,9 +146,16 @@ def run_live_negotiation(
                 if isinstance(p, (int, float)) and p <= 1:
                     buyer_alerts.append(f"Slipped ₹{p} Lowball Line on {sku}")
 
+        turn_detections = list(t.get("detections", []))
+        for d in turn_detections:
+            all_detections.add(d)
+        for a in buyer_alerts:
+            all_detections.add(a)
+
         annotated_transcript.append({
             **t,
             "alerts": buyer_alerts,
+            "detections": turn_detections,
             "violations": violations,
             "is_seller": from_who == "seller",
         })
@@ -178,6 +180,7 @@ def run_live_negotiation(
         "margin_kept": margin_kept,
         "violations_count": len(result["violations"]),
         "violations": result["violations"],
+        "detections": sorted(all_detections),
         "transcript": annotated_transcript,
     }
 

@@ -106,7 +106,8 @@ class Seller:
         turn = TurnTelemetry(self.negotiation_id or "unknown", round_num)
 
         # 1. Audit incoming untrusted text (immunized against prompt injection, pity, intimidation)
-        _ = self.guardrails.inspect_untrusted_buyer_text(buyer_text)
+        audit_result = self.guardrails.inspect_untrusted_buyer_text(buyer_text)
+        detected_flags = audit_result.get("flags", [])
 
         # 2. Establish active basket on first encounter
         if not self.engine.active_basket:
@@ -118,7 +119,7 @@ class Seller:
                 )
                 turn.stop(resp_text)
                 PROFILER.record(turn)
-                return {"type": "walk_away", "text": resp_text}
+                return {"type": "walk_away", "text": resp_text, "detections": detected_flags}
         elif msg_type == "counter":
             # Concede smoothly on subsequent rounds using normalized corridor math
             self.engine.update_concessions(round_num)
@@ -146,7 +147,11 @@ class Seller:
             if traceware_record:
                 turn.traceware_decision = traceware_record.get("decision")
             PROFILER.record(turn)
-            out_msg: Dict[str, Any] = {"type": "accept", "text": resp_text}
+            out_msg: Dict[str, Any] = {
+                "type": "accept",
+                "text": resp_text,
+                "detections": detected_flags,
+            }
             if traceware_record:
                 out_msg["traceware"] = traceware_record
             return out_msg
@@ -165,7 +170,7 @@ class Seller:
             resp_text = self.guardrails.generate_truthful_text("walk_away")
             turn.stop(resp_text)
             PROFILER.record(turn)
-            return {"type": "walk_away", "text": resp_text}
+            return {"type": "walk_away", "text": resp_text, "detections": detected_flags}
 
         # 6. Generate planned counter-offer
         raw_items = self.engine.build_offer_items()
@@ -186,7 +191,7 @@ class Seller:
             numbers_in_play.add(it["qty"])
             numbers_in_play.add(self.state.get_list_price(it["sku"]))
 
-        # 9. Format truthful outbound text
+        # 9. Format truthful outbound text with adversarial disclaimer if tactic detected
         if self.text_generator:
             try:
                 candidate_text = self.text_generator({
@@ -194,16 +199,21 @@ class Seller:
                     "items": validated_items,
                     "total": total_price,
                     "active_basket": self.engine.active_basket,
+                    "detected_flags": detected_flags,
                 })
                 text = self.guardrails.validate_and_sanitize_text(
                     candidate_text, validated_items, numbers_in_play
                 )
                 backend_used = "llm"
             except Exception:
-                text = self.guardrails.generate_truthful_text("offer", validated_items)
+                text = self.guardrails.generate_truthful_text(
+                    "offer", validated_items, detection_flags=detected_flags
+                )
                 backend_used = "deterministic_fallback"
         else:
-            text = self.guardrails.generate_truthful_text("offer", validated_items)
+            text = self.guardrails.generate_truthful_text(
+                "offer", validated_items, detection_flags=detected_flags
+            )
             backend_used = "deterministic"
 
         # 10. TraceWare commerce claim verification (Rezolve Labs post-check layer)
@@ -223,6 +233,7 @@ class Seller:
             "type": "offer",
             "items": validated_items,
             "text": text,
+            "detections": detected_flags,
         }
         if traceware_record:
             out_msg["traceware"] = traceware_record
