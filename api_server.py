@@ -31,8 +31,7 @@ sys.path.insert(0, str(HERE))
 import buyers as starter_buyers
 from harness import floor_price, load_policy, load_store, run_negotiation
 from guardrails import Guardrail
-from negotiator import AGENT_CARD
-from seller_agent import Seller
+from seller_agent import AGENT_CARD, Seller
 from store_state import StoreState
 try:
     from tests import sim_buyers as sim_buyers_module
