@@ -83,6 +83,7 @@ class TurnTelemetry:
         self.prompt_tokens_est: int = 0
         self.completion_tokens_est: int = 0
         self.model_backend: str = "deterministic"
+        self.traceware_decision: Optional[str] = None
 
     def stop(self, response_text: str = "", model_backend: str = "deterministic") -> float:
         self.end_time = time.perf_counter()
