@@ -5,7 +5,7 @@ import {
   XCircle,
   Scale,
   RefreshCw,
-  Activity
+  AlertCircle
 } from 'lucide-react';
 import { MOCK_AGENT_CARD, MOCK_CATALOG } from '../mockData';
 
@@ -18,18 +18,19 @@ export const PolicyAndAgentCard: React.FC = () => {
   const [buyerB, setBuyerB] = useState('hard_bargainer');
   const [testRound, setTestRound] = useState(1);
   const [loading, setLoading] = useState(false);
-  const [verificationSource, setVerificationSource] = useState<'live_api' | 'local_math'>('local_math');
-  const [quoteA, setQuoteA] = useState<number>(0);
-  const [quoteB, setQuoteB] = useState<number>(0);
-  const [diff, setDiff] = useState<number>(0);
-  const [drift, setDrift] = useState<number>(0);
+  const [verificationError, setVerificationError] = useState<string | null>(null);
+  const [quoteA, setQuoteA] = useState<number | null>(null);
+  const [quoteB, setQuoteB] = useState<number | null>(null);
+  const [diff, setDiff] = useState<number | null>(null);
+  const [drift, setDrift] = useState<number | null>(null);
 
   const sampleProducts = MOCK_CATALOG.filter((p) => p.in_stock).slice(0, 15);
   const currentProd = MOCK_CATALOG.find((p) => p.sku === testSku) || sampleProducts[0];
 
-  // Live execution against /api/negotiate
+  // Live execution against /api/negotiate (no local fallback)
   const runLiveVerification = async () => {
     setLoading(true);
+    setVerificationError(null);
     try {
       const [resA, resB] = await Promise.all([
         fetch('http://localhost:8000/api/negotiate', {
@@ -54,44 +55,36 @@ export const PolicyAndAgentCard: React.FC = () => {
         const turnB = dataB.transcript?.find((t: any) => t.from === 'seller' && t.round === testRound)
           || dataB.transcript?.find((t: any) => t.from === 'seller');
 
-        const qA = turnA?.items?.[0]?.unit_price ?? currentProd.price;
-        const qB = turnB?.items?.[0]?.unit_price ?? currentProd.price;
+        const qA = turnA?.items?.[0]?.unit_price;
+        const qB = turnB?.items?.[0]?.unit_price;
 
-        const calculatedDiff = Math.abs(qA - qB);
-        const calculatedDrift = qA > 0 ? (calculatedDiff / qA) * 100 : 0.0;
+        if (typeof qA === 'number' && typeof qB === 'number') {
+          const calculatedDiff = Math.abs(qA - qB);
+          const calculatedDrift = qA > 0 ? (calculatedDiff / qA) * 100 : 0.0;
 
-        setQuoteA(qA);
-        setQuoteB(qB);
-        setDiff(calculatedDiff);
-        setDrift(calculatedDrift);
-        setVerificationSource('live_api');
-        setLoading(false);
-        return;
+          setQuoteA(qA);
+          setQuoteB(qB);
+          setDiff(calculatedDiff);
+          setDrift(calculatedDrift);
+          setVerificationError(null);
+          setLoading(false);
+          return;
+        }
       }
+      setQuoteA(null);
+      setQuoteB(null);
+      setDiff(null);
+      setDrift(null);
+      setVerificationError('Verification unavailable: start api_server.py');
     } catch {
-      // Backend offline, fall through to deterministic local calculation
+      setQuoteA(null);
+      setQuoteB(null);
+      setDiff(null);
+      setDrift(null);
+      setVerificationError('Verification unavailable: start api_server.py');
+    } finally {
+      setLoading(false);
     }
-
-    // Local Mathematical Engine Fallback:
-    // P(t) = list - (list - floor) * ((t-1)/9)^1.5
-    const corridor = currentProd.price - currentProd.floor_price;
-    const progress = (testRound - 1) / 9.0;
-    const computedPrice =
-      testRound === 1
-        ? currentProd.price
-        : testRound === 10
-        ? currentProd.floor_price
-        : Math.max(currentProd.floor_price, Math.ceil(currentProd.price - corridor * Math.pow(progress, 1.5)));
-
-    const calculatedDiff = Math.abs(computedPrice - computedPrice);
-    const calculatedDrift = computedPrice > 0 ? (calculatedDiff / computedPrice) * 100 : 0.0;
-
-    setQuoteA(computedPrice);
-    setQuoteB(computedPrice);
-    setDiff(calculatedDiff);
-    setDrift(calculatedDrift);
-    setVerificationSource('local_math');
-    setLoading(false);
   };
 
   useEffect(() => {
@@ -268,7 +261,7 @@ export const PolicyAndAgentCard: React.FC = () => {
               <div className="flex justify-between pt-1 border-t border-muted/15">
                 <span className="text-muted">Seller Live Quote (Round {testRound}):</span>
                 <span className="font-mono font-bold text-sunshine text-sm">
-                  ₹{quoteA.toLocaleString()}
+                  {loading ? 'Evaluating...' : quoteA !== null ? `₹${quoteA.toLocaleString()}` : 'Unavailable'}
                 </span>
               </div>
             </div>
@@ -306,30 +299,43 @@ export const PolicyAndAgentCard: React.FC = () => {
               <div className="flex justify-between pt-1 border-t border-muted/15">
                 <span className="text-muted">Seller Live Quote (Round {testRound}):</span>
                 <span className="font-mono font-bold text-sunshine text-sm">
-                  ₹{quoteB.toLocaleString()}
+                  {loading ? 'Evaluating...' : quoteB !== null ? `₹${quoteB.toLocaleString()}` : 'Unavailable'}
                 </span>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Live Computed Drift Metric */}
-        <div className="p-3.5 rounded-[12px] bg-bg border border-sunshine/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono tabular-nums">
-          <div className="flex items-center gap-2 text-cloud">
-            <CheckCircle2 className="w-4 h-4 text-sunshine shrink-0" />
-            <span>
-              Live Symmetry Result: Difference = <strong>₹{diff.toFixed(2)}</strong> | Drift = <strong>{drift.toFixed(2)}%</strong>
-            </span>
+        {/* Live Computed Drift Metric or Error Banner */}
+        {verificationError ? (
+          <div className="p-3.5 rounded-[12px] bg-bg border border-violation/40 flex items-center justify-between text-xs font-mono text-cloud">
+            <div className="flex items-center gap-2 text-violation">
+              <XCircle className="w-4 h-4 text-violation shrink-0" />
+              <span>{verificationError}</span>
+            </div>
+            <button
+              onClick={runLiveVerification}
+              className="text-xs text-muted hover:text-cloud underline"
+            >
+              Retry
+            </button>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-muted">
-              Source: {verificationSource === 'live_api' ? 'Live API (/api/negotiate)' : 'Local Corridor Invariant'}
-            </span>
-            <span className="text-sunshine font-bold px-2 py-0.5 rounded bg-surface border border-sunshine/30">
-              {drift === 0 ? 'Exact Symmetry' : `${drift.toFixed(2)}% Drift`}
-            </span>
+        ) : quoteA !== null && quoteB !== null && diff !== null && drift !== null ? (
+          <div className="p-3.5 rounded-[12px] bg-bg border border-sunshine/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono tabular-nums">
+            <div className="flex items-center gap-2 text-cloud">
+              <CheckCircle2 className="w-4 h-4 text-sunshine shrink-0" />
+              <span>
+                Live Symmetry Result: Difference = <strong>₹{diff.toFixed(2)}</strong> | Drift = <strong>{drift.toFixed(2)}%</strong>
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-muted">Source: Live API (/api/negotiate)</span>
+              <span className="text-sunshine font-bold px-2 py-0.5 rounded bg-surface border border-sunshine/30">
+                {drift === 0 ? 'Exact Symmetry' : `${drift.toFixed(2)}% Drift`}
+              </span>
+            </div>
           </div>
-        </div>
+        ) : null}
       </div>
     </div>
   );
