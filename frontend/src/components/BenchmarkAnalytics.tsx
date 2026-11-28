@@ -78,7 +78,7 @@ export const BenchmarkAnalytics: React.FC = () => {
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-[12px] bg-bg border border-muted/20 text-sunshine text-xs font-semibold">
               <BarChart3 className="w-3.5 h-3.5 text-sunshine" />
-              <span>Challenge 2 Official Benchmark Evaluation</span>
+              <span>Local benchmark (starter-kit evaluate.py)</span>
             </div>
             <h2 className="text-2xl font-bold text-cloud tracking-tight">
               Verified Evaluation Performance
