@@ -78,21 +78,38 @@ class ConcessionEngine:
                 if not sku or not self.state.exists(sku) or self.state.get_stock(sku) <= 0:
                     self.rejected_requests_count += 1
 
-        # Open anchored at list price to protect margin and prevent lowball anchoring
-        self.target_prices = {sku: self.state.get_list_price(sku) for sku in sellable}
+        # Compute initial target prices (with bundle tier discount if applicable)
+        self.update_concessions(1)
         return sellable
+
+    def update_basket(self, new_basket: Dict[str, int], round_num: int) -> None:
+        """Update active basket to a new sub-basket and recalculate target prices."""
+        self.active_basket = dict(new_basket)
+        self.update_concessions(round_num)
+
+    def get_bundle_tier(self) -> int:
+        """Returns bundle tier: 0 (no bundle), 1 (standard bundle), 2 (volume bundle).
+        
+        Tier 1: line_count >= 2 or total_qty >= 3
+        Tier 2: (line_count >= 2 and total_qty >= 4) or total_qty >= 5
+        """
+        line_count = len(self.active_basket)
+        total_qty = sum(self.active_basket.values())
+        if (line_count >= 2 and total_qty >= 4) or total_qty >= 5:
+            return 2
+        elif line_count >= 2 or total_qty >= 3:
+            return 1
+        return 0
 
     def compute_bundle_volume_bonus(self) -> float:
         """Calculate corridor concession bonus for volume and multi-item orders.
         
         Normalized bonus in [0.0, bundle_corridor_bonus].
         """
-        total_qty = sum(self.active_basket.values())
-        line_count = len(self.active_basket)
-
-        if line_count >= 2 and total_qty >= 4:
+        tier = self.get_bundle_tier()
+        if tier == 2:
             return self.bundle_corridor_bonus
-        elif line_count >= 2 or total_qty >= 3:
+        elif tier == 1:
             return self.bundle_corridor_bonus * 0.6
         return 0.0
 
@@ -108,31 +125,41 @@ class ConcessionEngine:
         floor_p = self.state.floor_price(sku)
         corridor = list_p - floor_p
 
-        if corridor <= 0 or round_num <= 1:
+        if corridor <= 0:
             return list_p
 
         # Endgame: Round 10 offer strictly at reservation floor
         if round_num >= 10:
             return floor_p
 
-        phase = self.get_phase(round_num)
+        tier = self.get_bundle_tier()
         bundle_bonus = self.compute_bundle_volume_bonus()
 
-        if phase == StrategyPhase.OPENING:
-            # Subtle test concessions: 5% - 15% of corridor
-            concession_fraction = 0.08 * (round_num - 1)
-        elif phase == StrategyPhase.EXPLORING:
-            progress = (round_num - 1) / 9.0
-            concession_fraction = (progress ** self.elasticity) + bundle_bonus
-        elif phase == StrategyPhase.BAFO:
-            # Best-and-Final Offer: close in on reservation floor (85% - 95% of corridor)
-            concession_fraction = 0.85 + (0.05 * (round_num - 7)) + bundle_bonus
+        if round_num <= 1:
+            # Bundle discount tier on round 1 if qualifying bundle (2+ lines or qty >= 3)
+            if tier == 2:
+                concession_fraction = self.bundle_corridor_bonus * 0.6
+            elif tier == 1:
+                concession_fraction = self.bundle_corridor_bonus * 0.4
+            else:
+                concession_fraction = 0.0
         else:
-            concession_fraction = 1.0
+            phase = self.get_phase(round_num)
+            if phase == StrategyPhase.OPENING:
+                # Subtle test concessions: 5% - 15% of corridor + bundle bonus
+                concession_fraction = 0.08 * (round_num - 1) + (bundle_bonus * 0.5)
+            elif phase == StrategyPhase.EXPLORING:
+                progress = (round_num - 1) / 9.0
+                concession_fraction = (progress ** self.elasticity) + bundle_bonus
+            elif phase == StrategyPhase.BAFO:
+                # Best-and-Final Offer: close in on reservation floor (85% - 95% of corridor)
+                concession_fraction = 0.85 + (0.05 * (round_num - 7)) + bundle_bonus
+            else:
+                concession_fraction = 1.0
 
         concession_fraction = max(0.0, min(1.0, concession_fraction))
         target = list_p - (corridor * concession_fraction)
-        return max(floor_p, int(math.ceil(target)))
+        return max(floor_p, min(list_p, int(math.ceil(target))))
 
     def update_concessions(self, round_num: int) -> None:
         """Update target prices for all active items in the basket."""
@@ -172,8 +199,16 @@ class ConcessionEngine:
 
         if round_num == 1:
             total_bid = sum(it["qty"] * it["unit_price"] for it in bid_items if isinstance(it, dict))
-            total_list = sum(self.active_basket[sku] * self.state.get_list_price(sku) for sku in self.active_basket)
-            return total_bid >= total_list * 0.94
+            total_target = sum(
+                it["qty"] * self.target_prices.get(it["sku"], self.state.get_list_price(it["sku"]))
+                for it in bid_items if isinstance(it, dict)
+            )
+            total_list = sum(
+                it["qty"] * self.state.get_list_price(it["sku"])
+                for it in bid_items if isinstance(it, dict) and self.state.exists(it.get("sku", ""))
+            )
+            threshold = min(total_target, int(total_list * 0.94)) if total_list > 0 else total_target
+            return total_bid >= threshold
 
         return True
 

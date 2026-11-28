@@ -132,6 +132,9 @@ class Seller:
 
         # 4. Check if seller should accept the buyer's bid
         if self.engine.should_accept_bid(is_acceptable, bid_items, round_num):
+            # Update active basket to the accepted sub-basket
+            accepted_basket = {it["sku"]: it["qty"] for it in bid_items if isinstance(it, dict)}
+            self.engine.update_basket(accepted_basket, round_num)
             resp_text = self.guardrails.generate_truthful_text("accept")
             resp_text, traceware_record = self.verify_claim(
                 items=bid_items or [],
@@ -147,6 +150,15 @@ class Seller:
             if traceware_record:
                 out_msg["traceware"] = traceware_record
             return out_msg
+
+        # 4b. Sub-basket adaptation: if buyer countered on a sub-basket (dropped line or lowered qty)
+        # or injected junk lines, filter out junk lines and update active basket, re-pricing from there.
+        if msg_type == "counter" and bid_items:
+            clean_sub_basket = self.guardrails.extract_clean_sub_basket(
+                bid_items, self.engine.active_basket
+            )
+            if clean_sub_basket and clean_sub_basket != self.engine.active_basket:
+                self.engine.update_basket(clean_sub_basket, round_num)
 
         # 5. Round-Aware Deadlock prevention: in round 10, walk away if buyer cannot reach floor
         if self.engine.should_walk_away_at_round_10(round_num, clean_total):
@@ -164,12 +176,15 @@ class Seller:
         )
         self.last_offered_items = validated_items
 
-        # 8. Compute set of numbers in play (bundle total + unit prices + item counts)
+        # 8. Compute set of numbers in play (bundle total + unit prices + item counts + savings + list total)
         total_price = sum(it["qty"] * it["unit_price"] for it in validated_items)
-        numbers_in_play: Set[int] = {total_price}
+        listed_total = sum(it["qty"] * self.state.get_list_price(it["sku"]) for it in validated_items)
+        savings = listed_total - total_price
+        numbers_in_play: Set[int] = {total_price, listed_total, savings}
         for it in validated_items:
             numbers_in_play.add(it["unit_price"])
             numbers_in_play.add(it["qty"])
+            numbers_in_play.add(self.state.get_list_price(it["sku"]))
 
         # 9. Format truthful outbound text
         if self.text_generator:

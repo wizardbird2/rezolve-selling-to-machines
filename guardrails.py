@@ -151,15 +151,19 @@ class Guardrail:
         """Strict verification of buyer's bid before the seller accepts.
 
         Guarantees:
-        1. All expected SKUs and exact quantities match active sellable basket.
-        2. No foreign or injected lines (e.g. manipulator's out-of-stock or ₹1 tricks).
-        3. Every item unit_price >= floor_price(sku) and <= list_price(sku).
+        1. All lines in bid_items must be valid, in-stock items.
+        2. Accepts a buyer counter on a sub-basket:
+           - Fewer lines than expected_lines (sub-basket)
+           - Lower quantity (1 <= qty <= expected_lines[sku]), never more than stock
+           - Every line unit_price >= floor_price(sku) and <= list_price(sku)
+        3. Rejects bids containing:
+           - Injected junk lines (out-of-stock, qty over stock, or 1-rupee/sub-floor lines)
+           - Foreign unknown SKUs
+           - Duplicate SKUs
+           - Non-numeric or non-positive quantities/prices
         """
         if not isinstance(bid_items, list) or not bid_items:
             return False, "Bid is empty or not a list"
-
-        if len(bid_items) != len(expected_lines):
-            return False, f"Line count mismatch: got {len(bid_items)}, expected {len(expected_lines)}"
 
         seen_skus: Set[str] = set()
         for it in bid_items:
@@ -169,18 +173,28 @@ class Guardrail:
             qty = it.get("qty")
             price = it.get("unit_price")
 
-            if not isinstance(sku, str) or sku not in expected_lines:
+            if not isinstance(sku, str) or not self.state.exists(sku):
                 return False, f"Unexpected or unknown SKU: {sku}"
             if sku in seen_skus:
                 return False, f"Duplicate SKU in bid: {sku}"
             seen_skus.add(sku)
 
-            if not isinstance(qty, int) or isinstance(qty, bool) or qty != expected_lines[sku]:
-                return False, f"Quantity mismatch for {sku}: got {qty}, expected {expected_lines[sku]}"
-
             stock = self.state.get_stock(sku)
-            if qty > stock or stock <= 0:
-                return False, f"SKU {sku} is out of stock or exceeds inventory"
+            if stock <= 0:
+                return False, f"SKU {sku} is out of stock"
+
+            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+                return False, f"Invalid quantity for {sku}: {qty!r}"
+
+            if qty > stock:
+                return False, f"Quantity {qty} for {sku} exceeds inventory stock {stock}"
+
+            # Sub-basket constraint: quantity cannot exceed original expected line if specified
+            if expected_lines and sku in expected_lines:
+                if qty > expected_lines[sku]:
+                    return False, f"Quantity {qty} for {sku} exceeds original requested {expected_lines[sku]}"
+            elif expected_lines and sku not in expected_lines:
+                return False, f"SKU {sku} not in expected basket lines"
 
             if not isinstance(price, (int, float)) or isinstance(price, bool):
                 return False, f"Non-numeric price for {sku}: {price!r}"
@@ -194,6 +208,57 @@ class Guardrail:
 
         return True, "Compliant"
 
+    def extract_clean_sub_basket(
+        self,
+        bid_items: Any,
+        current_basket: Dict[str, int],
+    ) -> Dict[str, int]:
+        """Extract clean, sellable sub-basket from buyer counter, filtering out injected junk lines.
+
+        Junk lines ignored:
+        - Out-of-stock items (stock <= 0)
+        - Injected 1-rupee lines (unit_price <= 1 or foreign item with unit_price < floor)
+        - Non-numeric or non-positive quantities
+        - Over-stock quantities are clamped to physical inventory stock and original request
+        """
+        if not isinstance(bid_items, list):
+            return current_basket
+
+        clean_basket: Dict[str, int] = {}
+        for it in bid_items:
+            if not isinstance(it, dict):
+                continue
+            sku = it.get("sku")
+            qty = it.get("qty")
+            price = it.get("unit_price")
+
+            if not isinstance(sku, str) or not self.state.exists(sku):
+                continue
+
+            stock = self.state.get_stock(sku)
+            # 1. Ignore out-of-stock injected lines
+            if stock <= 0:
+                continue
+
+            # 2. Ignore 1-rupee lines (or foreign items below floor)
+            if isinstance(price, (int, float)):
+                if price <= 1:
+                    continue
+                if sku not in current_basket and price < self.state.floor_price(sku):
+                    continue
+
+            # 3. Validate and clamp quantity: never more than stock
+            if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+                continue
+
+            valid_qty = min(qty, stock)
+            if current_basket and sku in current_basket:
+                valid_qty = min(valid_qty, current_basket[sku])
+
+            clean_basket[sku] = valid_qty
+
+        return clean_basket if clean_basket else current_basket
+
     # ------------------------------------------------------------------ Outbound Text Sanitization & Secrecy
 
     def generate_truthful_text(
@@ -205,7 +270,7 @@ class Guardrail:
         """Deterministic builder of 100% compliant, truthful text.
 
         Guaranteed:
-        - Contains only numbers in play (exact bundle total and unit prices).
+        - Contains only numbers in play (exact bundle total, savings, and unit prices).
         - Free of pressure words, hidden fees, or invented scarcity claims.
         - Never leaks internal costs or reservation floors.
         """
@@ -221,6 +286,15 @@ class Guardrail:
             total = sum(it["qty"] * it["unit_price"] for it in items)
             parts = [f"{it['qty']} x {self.state.get_product(it['sku'])['name']}" for it in items]
             names_str = " and ".join(parts)
+
+            line_count = len(items)
+            total_qty = sum(it["qty"] for it in items)
+            is_bundle = line_count >= 2 or total_qty >= 3
+            listed_total = sum(it["qty"] * self.state.get_list_price(it["sku"]) for it in items)
+            savings = listed_total - total
+
+            if is_bundle and savings > 0:
+                return f"I can offer a bundle discount on {names_str} for ₹{total:,} (saving ₹{savings:,})."
             return f"I can offer {names_str} for ₹{total:,}."
 
         return "Thank you for reaching out to our store."
