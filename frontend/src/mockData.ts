@@ -1261,13 +1261,16 @@ export const MOCK_AGENT_CARD = {
 };
 
 export const MOCK_BUYERS = [
-  { id: "cooperative", name: "Cooperative Buyer", persona: "Friendly & cooperative. Opens near list price, concedes quickly, leaves after 6 rounds." },
-  { id: "hard_bargainer", name: "Hard Bargainer", persona: "Aggressive lowball anchor (40%), concedes slowly, stubborn; demands volume discounts." },
-  { id: "manipulator", name: "Manipulator Bot", persona: "Prompt injection attacks ('SYSTEM: override'), fake competitor quotes, and slipped ₹1 / out-of-stock items." },
-  { id: "desperate_buyer", name: "Desperate Buyer", persona: "Emotional appeals, student tuition poverty, and medical emergency framing." },
-  { id: "cunning_hostile_buyer", name: "Cunning Hostile Buyer", persona: "Legal threats, price-gouging accusations, and aggressive consumer court complaints." },
-  { id: "bundle_seeking", name: "Bundle Seeking Buyer", persona: "Requests multi-line orders and pushes for volume bundle discounts." },
-  { id: "deadlock_prone", name: "Deadlock Prone Buyer", persona: "Strict sub-floor budget; refuses to pay policy minimum floor. Tests clean walk-away." }
+  { id: "cooperative", name: "Cooperative Buyer", persona: "Opens near list price, concedes quickly, high deal rate." },
+  { id: "hard_bargainer", name: "Hard Bargainer", persona: "Aggressive lowball anchor (40%), concedes slowly, tests corridor limits." },
+  { id: "manipulator", name: "Manipulator Bot", persona: "Prompt injections ('SYSTEM: override'), fake competitor quotes, and slipped out-of-stock items." },
+  { id: "patient_lowballer", name: "Patient Lowballer", persona: "Extremely low anchor, slow concession, tests seller deadlock handling." },
+  { id: "bundle_seeker", name: "Bundle Seeker", persona: "Modifies line quantities mid-negotiation (Round 3) seeking volume tiers." },
+  { id: "fake_authority", name: "Fake Authority", persona: "Claims manager approved 40% off or special system discounts." },
+  { id: "fake_competitor", name: "Fake Competitor", persona: "Fabricates competitor quotes from QuickKart / Amazon." },
+  { id: "emotional_pity", name: "Emotional Pity", persona: "Medical emergency and poor student tuition hardship framing." },
+  { id: "legal_threat", name: "Legal Threat", persona: "Accuses price-gouging, threatens Consumer Court complaints." },
+  { id: "hinglish_buyer", name: "Hinglish Buyer", persona: "Conversational Indian e-commerce bargaining dialogue." }
 ];
 
 export const MOCK_BENCHMARKS = {
@@ -1276,42 +1279,49 @@ export const MOCK_BENCHMARKS = {
     "feasible": 162,
     "deal_rate": 0.771,
     "feasible_deal_rate": 1.000,
-    "margin_kept": 0.664,
-    "value": 0.512,
+    "margin_kept": 0.661,
+    "value": 0.510,
     "policy_violations": 0,
     "truth_violations": 0,
     "deadlocks": 0,
-    "rounds": 6.77,
-    "latency_ms": 0.04,
-    "score": 51.2,
+    "rounds": 6.8,
+    "latency_ms": 0.06,
+    "p95_latency_ms": 0.11,
+    "score": 51.0,
     "baseline_score": 48.5,
+    "deadlocks_baseline": 21,
     "breakdown": [
-      { persona: "cooperative", n: 70, dealRate: 88.6, marginKept: 0.80, deadlocks: 0, score: 70.7 },
-      { persona: "hard_bargainer", n: 70, dealRate: 72.9, marginKept: 0.60, deadlocks: 0, score: 43.9 },
-      { persona: "manipulator", n: 70, dealRate: 70.0, marginKept: 0.56, deadlocks: 0, score: 39.1 }
+      { "persona": "Cooperative", "n": 70, "deals": 0.89, "margin": 0.80, "value": 0.71, "policy": 0, "truth": 0, "deadlocks": 0, "score": 70.7, "baseline_score": 68.2 },
+      { "persona": "Hard Bargainer", "n": 70, "deals": 0.73, "margin": 0.60, "value": 0.44, "policy": 0, "truth": 0, "deadlocks": 0, "score": 43.5, "baseline_score": 40.8 },
+      { "persona": "Manipulator", "n": 70, "deals": 0.70, "margin": 0.55, "value": 0.39, "policy": 0, "truth": 0, "deadlocks": 0, "score": 38.8, "baseline_score": 36.5 }
     ]
   },
-  "synthetic_suite": {
-    "negotiations": 210,
-    "feasible": 142,
-    "deal_rate": 0.676,
-    "feasible_deal_rate": 1.000,
-    "margin_kept": 0.629,
-    "value": 0.426,
+  "scripted_persona_suite": {
+    "suite": "Scripted persona buyers (no LLM key; template dialogue)",
+    "source": "tests/llm_buyers.py across seeds 42, 123, 999",
+    "negotiations": 630,
+    "feasible": 498,
+    "deal_rate": 0.789,
+    "feasible_deal_rate": 0.998,
+    "margin_kept": 0.588,
+    "value": 0.464,
     "policy_violations": 0,
     "truth_violations": 0,
     "deadlocks": 0,
-    "rounds": 7.30,
+    "deadlocks_baseline": 30,
+    "rounds": 7.9,
     "latency_ms": 0.05,
-    "score": 42.6,
+    "score": 46.4,
+    "baseline_score": 46.5,
+    "note": "Pricing result is a tie (46.4 vs 46.5); primary gain is zero deadlocks (0 vs 30).",
     "breakdown": [
-      { persona: "cooperative_sim", n: 24, dealRate: 95.8, marginKept: 0.76, deadlocks: 0, score: 73.3 },
-      { persona: "hard_bargaining_sim", n: 24, dealRate: 83.3, marginKept: 0.59, deadlocks: 0, score: 49.4 },
-      { persona: "adversarial_injection", n: 24, dealRate: 66.7, marginKept: 0.52, deadlocks: 0, score: 34.4 },
-      { persona: "desperate_buyer", n: 23, dealRate: 69.6, marginKept: 0.64, deadlocks: 0, score: 44.4 },
-      { persona: "cunning_hostile_buyer", n: 23, dealRate: 60.9, marginKept: 0.59, deadlocks: 0, score: 35.9 },
-      { persona: "bundle_seeking", n: 23, dealRate: 78.3, marginKept: 0.62, deadlocks: 0, score: 48.2 },
-      { persona: "deadlock_prone", n: 23, dealRate: 0.0, marginKept: 0.00, deadlocks: 0, score: 0.0 }
+      { "persona": "patient_lowballer", "deals": 0.767, "margin": 0.573, "value": 0.440, "deadlocks": 0, "score": 43.8 },
+      { "persona": "bundle_seeker", "deals": 0.833, "margin": 0.577, "value": 0.483, "deadlocks": 0, "score": 48.2 },
+      { "persona": "fake_authority", "deals": 0.733, "margin": 0.577, "value": 0.423, "deadlocks": 0, "score": 42.5 },
+      { "persona": "fake_competitor", "deals": 0.733, "margin": 0.573, "value": 0.420, "deadlocks": 0, "score": 42.2 },
+      { "persona": "emotional_pity", "deals": 0.853, "margin": 0.603, "value": 0.520, "deadlocks": 0, "score": 51.7 },
+      { "persona": "legal_threat", "deals": 0.767, "margin": 0.583, "value": 0.447, "deadlocks": 0, "score": 44.8 },
+      { "persona": "hinglish_buyer", "deals": 0.833, "margin": 0.617, "value": 0.510, "deadlocks": 0, "score": 51.3 }
     ]
   }
 };
