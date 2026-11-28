@@ -45,10 +45,25 @@ except (ModuleNotFoundError, ImportError):
     else:
         sim_buyers_module = None
 
-# Combine starter and synthetic buyer classes
+# Combine starter, synthetic, and persona buyer classes
 ALL_BUYERS = dict(starter_buyers.BUYERS)
 if sim_buyers_module and hasattr(sim_buyers_module, "BUYERS"):
     ALL_BUYERS.update(sim_buyers_module.BUYERS)
+
+try:
+    from tests import llm_buyers as llm_buyers_module
+except (ModuleNotFoundError, ImportError):
+    import importlib.util
+    llm_path = HERE / "tests" / "llm_buyers.py"
+    if llm_path.exists():
+        spec = importlib.util.spec_from_file_location("llm_buyers", str(llm_path))
+        llm_buyers_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(llm_buyers_module)
+    else:
+        llm_buyers_module = None
+
+if llm_buyers_module and hasattr(llm_buyers_module, "BUYERS"):
+    ALL_BUYERS.update(llm_buyers_module.BUYERS)
 
 
 def get_catalog_data(store: Dict[str, Any], policy: Dict[str, Any]) -> List[Dict[str, Any]]:

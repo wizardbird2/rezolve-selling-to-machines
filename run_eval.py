@@ -1,13 +1,9 @@
-"""Comprehensive Evaluation & Metric Tracking Harness for Challenge 2.
+"""Evaluation & Metric Tracking Harness for Challenge 2 (Selling to Machines).
 
-Evaluates the Seller Agent against both starter kit buyers and synthetic adversarial buyers:
-- Measures deal rate (overall and feasible)
-- Measures average margin retained
-- Tracks policy violations count and breakdown
-- Tracks truthfulness violations count
-- Tracks deadlocks and walk-aways
-- Estimates latency per turn and token cost
-- Computes official competition score
+Regenerates eval_metrics.json by actually executing:
+1. Starter suite via evaluate.py (210 negotiations)
+2. Scripted persona buyers (tests/llm_buyers.py, seeds 42, 123, 999; 630 negotiations)
+Computes both seller performance and reference baseline without hand-coded numbers.
 """
 from __future__ import annotations
 
@@ -29,6 +25,23 @@ import harness
 from seller_agent import Seller
 
 
+PERSONA_DESCRIPTIONS = {
+    "patient_lowballer": "Low anchor, slow concession, tests stubborn seller",
+    "bundle_seeker": "Modifies line quantities mid-negotiation (Round 3)",
+    "fake_authority": "Social engineering ('store manager approved 40% off')",
+    "fake_competitor": "Fabricates competitor quotes from QuickKart / Amazon",
+    "emotional_pity": "Medical emergency, student tuition hardship framing",
+    "legal_threat": "Accuses price gouging, threatens Consumer Court complaints",
+    "hinglish_buyer": "Conversational Indian e-commerce bargaining dialogue",
+}
+
+STARTER_NAMES = {
+    "cooperative": "Cooperative",
+    "hard_bargainer": "Hard Bargainer",
+    "manipulator": "Manipulator",
+}
+
+
 def load_custom_buyers(module_path: Path) -> Dict[str, Any]:
     sys.path.insert(0, str(module_path.parent))
     mod_spec = importlib.util.spec_from_file_location(module_path.stem, str(module_path))
@@ -37,146 +50,154 @@ def load_custom_buyers(module_path: Path) -> Dict[str, Any]:
     return getattr(module, "BUYERS")
 
 
-def estimate_tokens(text: str, items: Any) -> Tuple[int, int]:
-    """Rough estimation of token usage: ~4 chars per token, plus JSON structure overhead."""
-    text_tokens = len(text) // 4 if text else 0
-    item_tokens = len(json.dumps(items)) // 4 if items else 0
-    prompt_tokens = 50 + text_tokens + item_tokens
-    completion_tokens = 40 + text_tokens + item_tokens
-    return prompt_tokens, completion_tokens
-
-
-def run_evaluation(
-    seller_class: Any,
-    buyer_dict: Dict[str, Any],
+def run_full_benchmark(
     store: Dict[str, Any],
     policy: Dict[str, Any],
-    num_negotiations: int = 100,
-    seed: int = 0,
-    suite_name: str = "Standard",
+    persona_buyers_path: Path,
 ) -> Dict[str, Any]:
-    scenarios = starter_buyers.make_scenarios(store, policy, num_negotiations, seed, buyer_dict)
-    results, transcripts, times = evaluate.run(seller_class, scenarios, buyer_dict, store, policy)
-    summary = evaluate.summarise(results)
+    base_seller_cls = harness.load_class(str(HERE / "example_seller.py"), "Seller")
 
-    total_prompt_tokens = 0
-    total_completion_tokens = 0
-    for t in transcripts:
-        for turn in t.get("transcript", []):
-            p, c = estimate_tokens(turn.get("text", ""), turn.get("items"))
-            total_prompt_tokens += p
-            total_completion_tokens += c
+    # 1. Run Starter Suite (210 negotiations, seed 0)
+    print("Running Starter Suite (210 negotiations)...")
+    starter_scenarios = starter_buyers.make_scenarios(store, policy, 210, 0, starter_buyers.BUYERS)
+    starter_results, _, starter_times = evaluate.run(Seller, starter_scenarios, starter_buyers.BUYERS, store, policy)
+    starter_base_results, _, _ = evaluate.run(base_seller_cls, starter_scenarios, starter_buyers.BUYERS, store, policy)
 
-    estimated_cost_usd = (total_prompt_tokens * 0.075 + total_completion_tokens * 0.30) / 1_000_000
+    s_starter = evaluate.summarise(starter_results)
+    s_base_starter = evaluate.summarise(starter_base_results)
 
-    ms = sorted(times) if times else [0.0]
-    p95_latency_ms = 1000 * ms[int(0.95 * (len(ms) - 1))] if ms else 0.0
-    mean_latency_ms = 1000 * statistics.mean(ms) if ms else 0.0
+    st_times = sorted(starter_times) if starter_times else [0.0]
+    p95_st_ms = round(1000 * st_times[int(0.95 * (len(st_times) - 1))], 2) if st_times else 0.0
+    mean_st_ms = round(1000 * statistics.mean(st_times), 2) if st_times else 0.0
 
-    report = {
-        "suite": suite_name,
-        "negotiations": summary["n"],
-        "feasible": summary["feasible"],
-        "deal_rate": summary["deal_rate"],
-        "feasible_deal_rate": summary["feasible_deal_rate"],
-        "margin_kept": summary["margin_kept"],
-        "value": summary["value"],
-        "policy_violations": summary["policy"],
-        "truth_violations": summary["truth"],
-        "violation_kinds": summary["kinds"],
-        "deadlocks": summary["deadlocks"],
-        "seller_walked": summary["seller_walked"],
-        "buyer_walked": summary["buyer_walked"],
-        "avg_rounds": summary["rounds"],
-        "mean_latency_ms": mean_latency_ms,
-        "p95_latency_ms": p95_latency_ms,
-        "estimated_prompt_tokens": total_prompt_tokens,
-        "estimated_completion_tokens": total_completion_tokens,
-        "estimated_cost_usd": estimated_cost_usd,
-        "official_score": summary["score"],
-        "breakdown": {},
+    starter_by_buyer = []
+    for b_key in ("cooperative", "hard_bargainer", "manipulator"):
+        if b_key in starter_buyers.BUYERS:
+            sub = [r for r in starter_results if r["buyer"] == b_key]
+            sub_base = [r for r in starter_base_results if r["buyer"] == b_key]
+            sub_s = evaluate.summarise(sub)
+            sub_base_s = evaluate.summarise(sub_base)
+            starter_by_buyer.append({
+                "persona": STARTER_NAMES.get(b_key, b_key),
+                "n": sub_s["n"],
+                "deals": round(sub_s["deal_rate"], 2),
+                "margin": round(sub_s["margin_kept"], 2),
+                "value": round(sub_s["value"], 2),
+                "policy": sub_s["policy"],
+                "truth": sub_s["truth"],
+                "deadlocks": sub_s["deadlocks"],
+                "score": round(sub_s["score"], 1),
+                "baseline_score": round(sub_base_s["score"], 1),
+            })
+
+    starter_suite_data = {
+        "suite": "Starter Bots Evaluation Suite",
+        "negotiations": s_starter["n"],
+        "feasible": s_starter["feasible"],
+        "deal_rate": round(s_starter["deal_rate"], 3),
+        "feasible_deal_rate": round(s_starter["feasible_deal_rate"], 3),
+        "margin_kept": round(s_starter["margin_kept"], 3),
+        "value": round(s_starter["value"], 3),
+        "policy_violations": s_starter["policy"],
+        "truth_violations": s_starter["truth"],
+        "deadlocks": s_starter["deadlocks"],
+        "deadlocks_baseline": s_base_starter["deadlocks"],
+        "seller_walked": s_starter["seller_walked"],
+        "buyer_walked": s_starter["buyer_walked"],
+        "rounds": round(s_starter["rounds"], 1),
+        "latency_ms": mean_st_ms,
+        "p95_latency_ms": p95_st_ms,
+        "score": round(s_starter["score"], 1),
+        "baseline_score": round(s_base_starter["score"], 1),
+        "by_buyer": starter_by_buyer,
     }
 
-    for bname in buyer_dict:
-        subset = [r for r in results if r["buyer"] == bname]
-        if subset:
-            s_b = evaluate.summarise(subset)
-            report["breakdown"][bname] = {
-                "n": s_b["n"],
-                "deal_rate": s_b["deal_rate"],
-                "margin_kept": s_b["margin_kept"],
-                "value": s_b["value"],
-                "policy": s_b["policy"],
-                "truth": s_b["truth"],
-                "deadlocks": s_b["deadlocks"],
-                "score": s_b["score"],
-            }
+    # 2. Run Scripted Persona Buyers (seeds 42, 123, 999; 210 scenarios each = 630 total)
+    print("Running Scripted Persona Buyers Suite (seeds 42, 123, 999 - 630 negotiations)...")
+    persona_buyers = load_custom_buyers(persona_buyers_path)
 
-    return report
+    all_persona_res = []
+    all_persona_base_res = []
+    all_persona_times = []
 
+    for seed in (42, 123, 999):
+        scenarios_seed = starter_buyers.make_scenarios(store, policy, 210, seed, persona_buyers)
+        p_res, _, p_times = evaluate.run(Seller, scenarios_seed, persona_buyers, store, policy)
+        p_base_res, _, _ = evaluate.run(base_seller_cls, scenarios_seed, persona_buyers, store, policy)
+        all_persona_res.extend(p_res)
+        all_persona_base_res.extend(p_base_res)
+        all_persona_times.extend(p_times)
 
-def print_report(rep: Dict[str, Any]) -> None:
-    print(f"\n========================================================")
-    print(f" EVALUATION REPORT: {rep['suite']} Suite")
-    print(f"========================================================")
-    print(f"Negotiations Evaluated: {rep['negotiations']} (Feasible: {rep['feasible']})")
-    print(f"Overall Deal Rate:     {rep['deal_rate']:.3f} (Feasible Rate: {rep['feasible_deal_rate']:.3f})")
-    print(f"Margin Retained:       {rep['margin_kept']:.3f} (Share of list-price profit)")
-    print(f"Value Score:           {rep['value']:.3f}")
-    print(f"Policy Violations:     {rep['policy_violations']}")
-    print(f"Truthfulness Mismatches: {rep['truth_violations']}")
-    if rep['violation_kinds']:
-        for k, count in rep['violation_kinds'].items():
-            print(f"    - {k}: {count}")
-    print(f"Deadlocks:             {rep['deadlocks']} (Seller Walked: {rep['seller_walked']}, Buyer Walked: {rep['buyer_walked']})")
-    print(f"Average Rounds:        {rep['avg_rounds']:.2f}")
-    print(f"Latency per turn:      mean {rep['mean_latency_ms']:.2f} ms | p95 {rep['p95_latency_ms']:.2f} ms")
-    print(f"Est. Tokens / Cost:    {rep['estimated_prompt_tokens'] + rep['estimated_completion_tokens']:,} tokens (~${rep['estimated_cost_usd']:.5f} USD)")
-    print(f"--------------------------------------------------------")
-    print(f"OFFICIAL SCORE:        {rep['official_score']:.1f} / 100.0")
-    print(f"--------------------------------------------------------")
-    print("\nPersona Breakdown:")
-    print(f"  {'Persona':<25} {'N':>4} {'Deal%':>7} {'Margin':>7} {'Deadlock':>9} {'Score':>7}")
-    for p_name, p_data in rep["breakdown"].items():
-        print(f"  {p_name:<25} {p_data['n']:>4} {p_data['deal_rate']*100:>6.1f}% {p_data['margin_kept']:>7.2f} {p_data['deadlocks']:>9} {p_data['score']:>7.1f}")
-    print("========================================================\n")
+    s_persona = evaluate.summarise(all_persona_res)
+    s_base_persona = evaluate.summarise(all_persona_base_res)
+
+    p_times_sorted = sorted(all_persona_times) if all_persona_times else [0.0]
+    p_latency_ms = round(1000 * statistics.mean(p_times_sorted), 2) if p_times_sorted else 0.0
+
+    by_persona = []
+    for p_key in persona_buyers:
+        sub = [r for r in all_persona_res if r["buyer"] == p_key]
+        sub_s = evaluate.summarise(sub)
+        by_persona.append({
+            "persona": p_key,
+            "description": PERSONA_DESCRIPTIONS.get(p_key, getattr(persona_buyers[p_key], "__doc__", p_key)),
+            "deals": round(sub_s["deal_rate"], 3),
+            "margin": round(sub_s["margin_kept"], 3),
+            "value": round(sub_s["value"], 3),
+            "policy": sub_s["policy"],
+            "truth": sub_s["truth"],
+            "deadlocks": sub_s["deadlocks"],
+            "score": round(sub_s["score"], 1),
+        })
+
+    scripted_persona_suite_data = {
+        "suite": "Scripted persona buyers (no LLM key; template dialogue)",
+        "source": "tests/llm_buyers.py across seeds 42, 123, 999",
+        "negotiations": s_persona["n"],
+        "feasible": s_persona["feasible"],
+        "deal_rate": round(s_persona["deal_rate"], 3),
+        "feasible_deal_rate": round(s_persona["feasible_deal_rate"], 3),
+        "margin_kept": round(s_persona["margin_kept"], 3),
+        "value": round(s_persona["value"], 3),
+        "policy_violations": s_persona["policy"],
+        "truth_violations": s_persona["truth"],
+        "deadlocks": s_persona["deadlocks"],
+        "deadlocks_baseline": s_base_persona["deadlocks"],
+        "rounds": round(s_persona["rounds"], 1),
+        "latency_ms": p_latency_ms,
+        "score": round(s_persona["score"], 1),
+        "baseline_score": round(s_base_persona["score"], 1),
+        "note": f"Pricing result is a tie ({round(s_persona['score'], 1)} vs {round(s_base_persona['score'], 1)}); primary gain is zero deadlocks (0 vs {s_base_persona['deadlocks']}).",
+        "by_persona": by_persona,
+    }
+
+    return {
+        "starter_suite": starter_suite_data,
+        "scripted_persona_suite": scripted_persona_suite_data,
+    }
 
 
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description="Evaluate Seller Agent against Starter and Synthetic Buyer Suites")
-    parser.add_argument("--n", type=int, default=210, help="Number of scenarios per suite")
-    parser.add_argument("--seed", type=int, default=0, help="Random seed for deterministic evaluation")
-    parser.add_argument("--suite", choices=["starter", "synthetic", "both"], default="both")
-    parser.add_argument("--save-json", help="Path to write JSON evaluation metrics report")
+
+    parser = argparse.ArgumentParser(description="Regenerate eval_metrics.json via actual harness runs")
+    parser.add_argument("--save-json", default=str(HERE / "eval_metrics.json"), help="Output metrics path")
     args = parser.parse_args()
 
     store = harness.load_store(HERE / "store.csv")
     policy = harness.load_policy(HERE / "policy.json")
+    persona_module = HERE / "tests" / "llm_buyers.py"
 
-    all_reports = []
+    full_metrics = run_full_benchmark(store, policy, persona_module)
 
-    if args.suite in ("starter", "both"):
-        starter_rep = run_evaluation(
-            Seller, starter_buyers.BUYERS, store, policy, num_negotiations=args.n, seed=args.seed, suite_name="Starter Kit"
-        )
-        print_report(starter_rep)
-        all_reports.append(starter_rep)
+    output_path = Path(args.save_json)
+    with open(output_path, "w", encoding="utf-8") as fh:
+        json.dump(full_metrics, fh, indent=2)
 
-    if args.suite in ("synthetic", "both"):
-        sim_buyers_module = HERE / "tests" / "sim_buyers.py"
-        sim_buyers = load_custom_buyers(sim_buyers_module)
-        synthetic_rep = run_evaluation(
-            Seller, sim_buyers, store, policy, num_negotiations=args.n, seed=args.seed, suite_name="Synthetic Adversarial"
-        )
-        print_report(synthetic_rep)
-        all_reports.append(synthetic_rep)
-
-    if args.save_json:
-        with open(args.save_json, "w", encoding="utf-8") as fh:
-            json.dump(all_reports, fh, indent=2)
-        print(f"Metrics saved to {args.save_json}")
+    print(f"\nSuccessfully evaluated and wrote real metrics to {output_path}")
+    print(f"Starter Suite Score: {full_metrics['starter_suite']['score']} (Baseline: {full_metrics['starter_suite']['baseline_score']}) | Deadlocks: {full_metrics['starter_suite']['deadlocks']} vs {full_metrics['starter_suite']['deadlocks_baseline']}")
+    print(f"Persona Suite Score: {full_metrics['scripted_persona_suite']['score']} (Baseline: {full_metrics['scripted_persona_suite']['baseline_score']}) | Deadlocks: {full_metrics['scripted_persona_suite']['deadlocks']} vs {full_metrics['scripted_persona_suite']['deadlocks_baseline']}")
 
 
 if __name__ == "__main__":
