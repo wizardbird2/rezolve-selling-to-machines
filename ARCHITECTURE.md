@@ -92,12 +92,12 @@ All figures derive directly from `evaluate.py` test harness runs.
 ## 4. Latency and Compute Cost
 
 * **Latency**:
-  * Deterministic Engine: **0.06 ms/turn** (mean), **0.11 ms/turn** (p95).
+  * Deterministic Engine: **0.07 ms/turn** (mean), **0.11 ms/turn** (p95).
   * Full 6.8-round negotiation: \(\approx 0.41\text{ ms}\) total execution time.
-  * TraceWare API Network Roundtrip (when `USE_TRACEWARE=1`): Typically 150–300 ms, bounded by a 2.0s hard timeout.
+  * TraceWare API Network Roundtrip (when `USE_TRACEWARE=1`): Live latency is not yet measured (credits pending), bounded by a 2.0s hard timeout.
 * **Per-Negotiation Cost**:
   * Deterministic Fallback Mode: **$0.00** per negotiation (0 LLM tokens consumed).
-  * Online Mode: Exactly 1 TraceWare verification API call per outgoing offer turn (\(\approx 6.8\) calls per completed deal).
+  * Online Mode: about one verification call per outgoing offer or accept, plus one retry after a BLOCK, about 7 calls per negotiation; per-call price not yet known.
 
 ---
 
